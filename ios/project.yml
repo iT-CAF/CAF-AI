@@ -1,0 +1,33 @@
+name: CAFAI
+options:
+  bundleIdPrefix: com.itcaf
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: ar
+targets:
+  CAFAI:
+    type: application
+    platform: iOS
+    sources:
+      - path: CAFAI
+        excludes:
+          - "Info.plist"
+    dependencies:
+      - framework: Frameworks/llama.xcframework
+        embed: true
+        codeSign: true
+    scheme: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.itcaf.cafai
+        PRODUCT_NAME: CAFAI
+        INFOPLIST_FILE: CAFAI/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        ENABLE_BITCODE: NO
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Manual
