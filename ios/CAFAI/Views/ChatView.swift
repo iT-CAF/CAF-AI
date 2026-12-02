@@ -77,9 +77,9 @@ struct ChatView: View {
                 .padding(.top, 12)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.last?.text) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: messages.count) { _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-            .onChange(of: store.currentID) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: messages.last?.text) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: messages.count) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+            .onChange(of: store.currentID) { proxy.scrollTo("bottom", anchor: .bottom) }
         }
     }
 
