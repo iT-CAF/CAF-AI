@@ -1,0 +1,76 @@
+name: iOS IPA
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-ipa.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      LLAMA_TAG: b6500
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch llama.cpp xcframework
+        working-directory: ios
+        run: |
+          mkdir -p Frameworks
+          curl -sSfL -o llama.zip "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-xcframework.zip"
+          unzip -q llama.zip
+          mv build-apple/llama.xcframework Frameworks/
+          rm -rf llama.zip build-apple
+
+      - name: Check model download links
+        run: |
+          grep -o 'https://huggingface.co[^"]*' ios/CAFAI/Models/ModelCatalog.swift | while read -r u; do
+            echo "$(curl -s -o /dev/null -w '%{http_code}' -I -L "$u") $u"
+          done
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild -version
+          xcodebuild -project CAFAI.xcodeproj -scheme CAFAI -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            -quiet build
+
+      - name: Package IPA
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/CAFAI.app Payload/
+          zip -qry CAF-AI-iOS.ipa Payload
+          ls -la CAF-AI-iOS.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CAF-AI-iOS
+          path: ios/CAF-AI-iOS.ipa
+          retention-days: 30
+
+      - name: Publish IPA to the ios-build branch
+        if: github.event_name == 'push'
+        run: |
+          mkdir /tmp/out && cp ios/CAF-AI-iOS.ipa /tmp/out/
+          cd /tmp/out
+          echo "Built from ${GITHUB_SHA} on $(date -u)" > BUILD.txt
+          git init -q -b ios-build
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -q -m "IPA from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ios-build
