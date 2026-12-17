@@ -5,6 +5,7 @@ struct CAFAIApp: App {
     @StateObject private var store = ChatStore()
     @StateObject private var models = ModelManager.shared
     @StateObject private var settings = AppSettings.shared
+    @StateObject private var providers = ProviderStore.shared
 
     init() {
         let nav = UINavigationBarAppearance()
@@ -23,6 +24,7 @@ struct CAFAIApp: App {
                 .environmentObject(store)
                 .environmentObject(models)
                 .environmentObject(settings)
+                .environmentObject(providers)
                 .environment(\.layoutDirection, .rightToLeft)
                 .environment(\.locale, Locale(identifier: "ar"))
                 .preferredColorScheme(.dark)

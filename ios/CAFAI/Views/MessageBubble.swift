@@ -1,5 +1,41 @@
 import SwiftUI
 import UIKit
+import AVFoundation
+
+/// Reads replies aloud (Arabic voice when available).
+@MainActor
+final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    static let shared = Speaker()
+    @Published private(set) var speakingID: UUID?
+    private let synth = AVSpeechSynthesizer()
+
+    override init() {
+        super.init()
+        synth.delegate = self
+    }
+
+    func toggle(_ id: UUID, text: String) {
+        if speakingID == id { stop(); return }
+        stop()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        let clean = text.replacingOccurrences(of: "[*#`_>|]", with: "", options: .regularExpression)
+        let u = AVSpeechUtterance(string: clean)
+        let arabic = ChatStore.containsArabic(clean)
+        u.voice = AVSpeechSynthesisVoice(language: arabic ? "ar-SA" : "en-US")
+        u.rate = AVSpeechUtteranceDefaultSpeechRate
+        speakingID = id
+        synth.speak(u)
+    }
+
+    func stop() {
+        synth.stopSpeaking(at: .immediate)
+        speakingID = nil
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.speakingID = nil }
+    }
+}
 
 struct MessageBubble: View {
     let message: Message
@@ -7,17 +43,25 @@ struct MessageBubble: View {
     var status: String?
     var onRegenerate: (() -> Void)?
     @State private var showThinking = false
+    @ObservedObject private var speaker = Speaker.shared
 
     var body: some View {
         if message.role == "user" {
-            HStack {
-                Text(message.text)
-                    .foregroundStyle(Theme.graphite)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Theme.amber)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .textSelection(.enabled)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let atts = message.attachments, !atts.isEmpty {
+                        UserAttachments(attachments: atts)
+                    }
+                    if !message.text.isEmpty {
+                        Text(message.text)
+                            .foregroundStyle(Theme.graphite)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Theme.amber)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .textSelection(.enabled)
+                    }
+                }
                 Spacer(minLength: 40)
             }
             .contextMenu { copyButton }
@@ -52,12 +96,21 @@ struct MessageBubble: View {
                         if !parts.answer.isEmpty {
                             Button { UIPasteboard.general.string = parts.answer } label: { Image(systemName: "doc.on.doc") }
                         }
+                        if !parts.answer.isEmpty {
+                            Button { speaker.toggle(message.id, text: parts.answer) } label: {
+                                Image(systemName: speaker.speakingID == message.id ? "speaker.slash" : "speaker.wave.2")
+                            }
+                            ShareLink(item: parts.answer) { Image(systemName: "square.and.arrow.up") }
+                        }
                         if let onRegenerate {
                             Button(action: onRegenerate) { Image(systemName: "arrow.clockwise") }
                         }
+                        Spacer()
                         if let source = message.source {
-                            Label(source, systemImage: source == "أونلاين" ? "wifi" : "iphone")
+                            Label((message.model.map { $0 + " · " } ?? "") + source,
+                                  systemImage: source == "أونلاين" ? "cloud" : "iphone")
                                 .font(.caption2)
+                                .lineLimit(1)
                         }
                     }
                     .font(.footnote)
@@ -212,4 +265,48 @@ struct GeneratedImageView: View {
             .foregroundStyle(Theme.amber)
         }
     }
+}
+
+/// Thumbnails of what the user attached.
+private struct UserAttachments: View {
+    let attachments: [Attachment]
+    @State private var preview: UIImage?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(attachments) { a in
+                    if let t = a.thumbnail, let ui = UIImage(contentsOfFile: AttachmentProcessor.url(t).path) {
+                        Image(uiImage: ui)
+                            .resizable().scaledToFill()
+                            .frame(width: a.kind == .video ? 120 : 96, height: 96)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(alignment: .bottomLeading) {
+                                if a.kind == .video {
+                                    Label("\(a.images.count) لقطات", systemImage: "video.fill")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .padding(4).background(.black.opacity(0.6)).clipShape(Capsule()).padding(4)
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .onTapGesture { preview = ui }
+                    } else {
+                        AttachmentChip(attachment: a)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: 300, alignment: .leading)
+        .sheet(item: Binding(get: { preview.map(IdentifiedImage.init) }, set: { if $0 == nil { preview = nil } })) { item in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                Image(uiImage: item.image).resizable().scaledToFit()
+            }
+        }
+    }
+}
+
+private struct IdentifiedImage: Identifiable {
+    let image: UIImage
+    var id: ObjectIdentifier { ObjectIdentifier(image) }
 }

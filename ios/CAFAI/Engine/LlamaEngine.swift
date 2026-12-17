@@ -20,8 +20,9 @@ enum LlamaError: LocalizedError {
 }
 
 struct ChatTurn: Sendable {
-    let role: String   // system | user | assistant
-    let content: String
+    var role: String   // system | user | assistant
+    var content: String
+    var images: [Data] = []   // JPEG data for vision models (ignored on-device)
 }
 
 struct GenerationOptions: Sendable {

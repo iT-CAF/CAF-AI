@@ -3,71 +3,31 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var store: ChatStore
+    @EnvironmentObject var providers: ProviderStore
+    @EnvironmentObject var models: ModelManager
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
-
-    private var modeHelp: String {
-        switch settings.mode {
-        case .auto: return "يستخدم الأونلاين إذا كان فيه إنترنت ومفتاح API، وإلا يشتغل على الجهاز بدون إنترنت."
-        case .online: return "كل الطلبات تروح للخدمة الأونلاين (أسرع وأذكى، ويحتاج إنترنت)."
-        case .offline: return "كل شيء على الجهاز بدون إنترنت، ومحادثاتك ما تطلع من جوالك."
-        }
-    }
+    @State private var showProviders = false
+    @State private var showLocal = false
+    @State private var showPicker = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker("طريقة العمل", selection: Binding(get: { settings.mode }, set: { settings.mode = $0 })) {
-                        ForEach(ConnectionMode.allCases) { Text($0.title).tag($0) }
+                Section("الخدمات والنماذج") {
+                    Button { showProviders = true } label: {
+                        row("key.fill", "المزوّدون ومفاتيح API", "\(providers.providers.filter(\.hasKey).count) مفعّل")
                     }
-                    .pickerStyle(.segmented)
-                    Text(modeHelp).font(.caption).foregroundStyle(Theme.fog)
-                } header: {
-                    Text("أونلاين / أوفلاين")
-                }
-
-                Section {
-                    LabeledContent("عنوان الخدمة") {
-                        TextField("https://api.openai.com/v1", text: $settings.apiBase)
-                            .multilineTextAlignment(.trailing)
-                            .environment(\.layoutDirection, .leftToRight)
+                    Button { showPicker = true } label: {
+                        row("bubble.left.and.text.bubble.right", "نموذج المحادثة", providers.displayName(providers.chatModel))
                     }
-                    LabeledContent("مفتاح API") {
-                        SecureField("sk-…", text: $settings.apiKey)
-                            .multilineTextAlignment(.trailing)
-                            .environment(\.layoutDirection, .leftToRight)
+                    Button { showPicker = true } label: {
+                        row("wand.and.stars", "نموذج الصور", providers.imageModel.map { providers.displayName($0) } ?? "تلقائي")
                     }
-                    LabeledContent("نموذج المحادثة") {
-                        TextField("gpt-4o-mini", text: $settings.onlineModel)
-                            .multilineTextAlignment(.trailing)
-                            .environment(\.layoutDirection, .leftToRight)
+                    Button { showLocal = true } label: {
+                        row("iphone", "النماذج المحلية (بدون إنترنت)", "\(models.installed.count) مثبّت")
                     }
-                    LabeledContent("نموذج الصور") {
-                        TextField("gpt-image-1", text: $settings.imageModel)
-                            .multilineTextAlignment(.trailing)
-                            .environment(\.layoutDirection, .leftToRight)
-                    }
-                    Menu("خدمات جاهزة") {
-                        Button("OpenAI") { settings.apiBase = "https://api.openai.com/v1"; settings.onlineModel = "gpt-4o-mini"; settings.imageModel = "gpt-image-1" }
-                        Button("OpenRouter") { settings.apiBase = "https://openrouter.ai/api/v1"; settings.onlineModel = "openai/gpt-4o-mini" }
-                        Button("Groq") { settings.apiBase = "https://api.groq.com/openai/v1"; settings.onlineModel = "llama-3.3-70b-versatile" }
-                        Button("كآف AI على الكمبيوتر") { settings.apiBase = "http://192.168.1.5:3737/v1"; settings.onlineModel = "auto"; settings.imageModel = "auto" }
-                    }
-                } header: {
-                    Text("الأونلاين")
-                } footer: {
-                    Text("أي خدمة متوافقة مع OpenAI. المفتاح يُحفظ في سلسلة مفاتيح الجهاز. لكآف AI على الكمبيوتر: فعّل «الواجهة البرمجية المحلية» وضع عنوان الكمبيوتر على شبكتك.")
-                }
-
-                Section {
-                    Label(OfflineImage.isSupported ? "مدعوم على هذا النظام (يحتاج Apple Intelligence)" : "يحتاج iOS 18.4 أو أحدث",
-                          systemImage: OfflineImage.isSupported ? "checkmark.seal" : "xmark.seal")
-                        .foregroundStyle(OfflineImage.isSupported ? Theme.verdigris : Theme.copper)
-                } header: {
-                    Text("توليد الصور بدون إنترنت")
-                } footer: {
-                    Text("اضغط زر الصورة بجانب خانة الكتابة، أو ابدأ رسالتك بـ «ارسم». أونلاين يستخدم نموذج الصور أعلاه، وأوفلاين يستخدم Image Playground من أبل.")
+                    Toggle("الرجوع للنموذج المحلي عند انقطاع الإنترنت", isOn: $providers.fallbackLocal)
                 }
 
                 Section("شخصية المساعد") {
@@ -85,17 +45,27 @@ struct SettingsView: View {
                         Text("قصير (512)").tag(512)
                         Text("متوسط (1024)").tag(1024)
                         Text("طويل (2048)").tag(2048)
+                        Text("طويل جدًا (8192)").tag(8192)
                     }
-                    Picker("ذاكرة المحادثة", selection: $settings.contextSize) {
+                    Picker("ذاكرة النموذج المحلي", selection: $settings.contextSize) {
                         Text("2K — أخف").tag(2048)
                         Text("4K — موصى به").tag(4096)
                         Text("8K — للأجهزة الحديثة").tag(8192)
                     }
-                    Toggle("وضع التفكير (Qwen 3)", isOn: $settings.thinking)
+                    Toggle("وضع التفكير (Qwen 3 المحلي)", isOn: $settings.thinking)
+                    Toggle("اهتزاز خفيف عند انتهاء الرد", isOn: $settings.haptics)
                 } header: {
                     Text("التوليد")
+                }
+
+                Section {
+                    Label(OfflineImage.isSupported ? "مدعوم في هذا النظام (يحتاج Apple Intelligence)" : "يحتاج iOS 18.4 أو أحدث",
+                          systemImage: OfflineImage.isSupported ? "checkmark.seal" : "xmark.seal")
+                        .foregroundStyle(OfflineImage.isSupported ? Theme.verdigris : Theme.copper)
+                } header: {
+                    Text("توليد الصور بدون إنترنت")
                 } footer: {
-                    Text("ذاكرة أكبر = يتذكر محادثات أطول لكن يستهلك ذاكرة أكثر.")
+                    Text("اضغط + ثم «توليد صورة»، أو ابدأ رسالتك بـ «ارسم».")
                 }
 
                 Section {
@@ -112,7 +82,7 @@ struct SettingsView: View {
                         }
                     }
                     Link("it-caf.com", destination: URL(string: "https://it-caf.com")!)
-                    Text("برمجة وتصميم كآف · by CAF — يعمل بمحرك llama.cpp").font(.caption).foregroundStyle(Theme.fog)
+                    Text("برمجة وتصميم كآف · by CAF").font(.caption).foregroundStyle(Theme.fog)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -123,28 +93,62 @@ struct SettingsView: View {
             .confirmationDialog("حذف كل المحادثات؟", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("حذف", role: .destructive) { store.clearAll() }
             }
+            .sheet(isPresented: $showProviders) { ProvidersView() }
+            .sheet(isPresented: $showLocal) { ModelsView() }
+            .sheet(isPresented: $showPicker) { ModelPickerView() }
         }
         .environment(\.layoutDirection, .rightToLeft)
+    }
+
+    private func row(_ icon: String, _ title: String, _ value: String) -> some View {
+        HStack {
+            Image(systemName: icon).foregroundStyle(Theme.amber).frame(width: 24)
+            Text(title).foregroundStyle(Theme.bone)
+            Spacer()
+            Text(value).font(.caption).foregroundStyle(Theme.fog).lineLimit(1)
+            Image(systemName: "chevron.left").font(.caption2).foregroundStyle(Theme.fog)
+        }
     }
 }
 
 struct HistoryView: View {
     @EnvironmentObject var store: ChatStore
     @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var renaming: Conversation?
+    @State private var newTitle = ""
+
+    private var filtered: [Conversation] {
+        let q = search.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return store.conversations }
+        return store.conversations.filter { c in
+            c.title.localizedCaseInsensitiveContains(q) || c.messages.contains { $0.text.localizedCaseInsensitiveContains(q) }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(store.conversations) { c in
+                ForEach(filtered) { c in
                     Button { store.select(c.id); dismiss() } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(c.title).lineLimit(1).foregroundStyle(c.id == store.currentID ? Theme.amber : Theme.bone)
-                            Text(c.updated, style: .relative).font(.caption2).foregroundStyle(Theme.fog)
+                            HStack(spacing: 6) {
+                                Text(c.updated, style: .relative)
+                                Text("· \(c.messages.count) رسالة")
+                            }
+                            .font(.caption2).foregroundStyle(Theme.fog)
                         }
                     }
+                    .contextMenu {
+                        Button { newTitle = c.title; renaming = c } label: { Label("إعادة تسمية", systemImage: "pencil") }
+                        ShareLink(item: c.markdown) { Label("تصدير", systemImage: "square.and.arrow.up") }
+                        Button(role: .destructive) { store.delete([c.id]) } label: { Label("حذف", systemImage: "trash") }
+                    }
                 }
-                .onDelete { idx in store.delete(idx.map { store.conversations[$0].id }) }
+                .onDelete { idx in store.delete(idx.map { filtered[$0].id }) }
             }
+            .searchable(text: $search, prompt: "ابحث في المحادثات")
             .scrollContentBackground(.hidden)
             .background(Theme.graphite)
             .navigationTitle("المحادثات")
@@ -155,6 +159,11 @@ struct HistoryView: View {
                     Button { store.newConversation(); dismiss() } label: { Image(systemName: "square.and.pencil") }
                         .disabled(store.isGenerating)
                 }
+            }
+            .alert("إعادة تسمية", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("العنوان", text: $newTitle)
+                Button("حفظ") { if let c = renaming { store.rename(c.id, to: newTitle) } }
+                Button("إلغاء", role: .cancel) {}
             }
         }
         .environment(\.layoutDirection, .rightToLeft)
