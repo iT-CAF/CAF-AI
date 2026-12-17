@@ -11,6 +11,7 @@ struct Message: Identifiable, Codable, Hashable {
     var source: String?       // "أونلاين" / "أوفلاين"
     var attachments: [Attachment]?
     var model: String?        // model display name used for the reply
+    var stats: GenerationStats?
 }
 
 struct Conversation: Identifiable, Codable, Hashable {
@@ -18,6 +19,9 @@ struct Conversation: Identifiable, Codable, Hashable {
     var title: String = "محادثة جديدة"
     var messages: [Message] = []
     var updated = Date()
+    var presetID: String?
+    var summary: String?          // rolling summary of older messages (context compaction)
+    var summarizedCount: Int?     // how many leading messages the summary covers
 
     var markdown: String {
         messages.map { m in
@@ -36,13 +40,14 @@ final class AppSettings: ObservableObject {
     @AppStorage("maxTokens") var maxTokens: Int = 2048
     @AppStorage("thinking") var thinking: Bool = false
     @AppStorage("haptics") var haptics: Bool = true
+    @AppStorage("overflowPolicy") var overflowRaw: String = OverflowPolicy.summarize.rawValue
+    @AppStorage("remoteContext") var remoteContext: Int = 32000
+    @AppStorage("showStats") var showStats: Bool = true
+    @AppStorage("defaultPreset") var defaultPreset: String = "assistant"
 
-    static let defaultPrompt = """
-    أنت «كآف AI»، مساعد ذكي احترافي من تطوير كآف (iT CAF). \
-    أجب بالعربية الفصحى الواضحة ما لم يكتب المستخدم بلغة أخرى، وكن دقيقًا ومنظّمًا ومفيدًا. \
-    استخدم Markdown للعناوين والقوائم والجداول والشيفرات عند الحاجة. \
-    إذا أُرفقت صور أو لقطات من فيديو فصِف ما تراه بدقة وأجب عن السؤال بناءً عليها.
-    """
+    var overflowPolicy: OverflowPolicy { OverflowPolicy(rawValue: overflowRaw) ?? .summarize }
+
+    static let defaultPrompt = Preset.base
 }
 
 @MainActor
@@ -83,13 +88,49 @@ final class ChatStore: ObservableObject {
 
     func newConversation() {
         if let c = current, c.messages.isEmpty { return }
-        let c = Conversation()
+        var c = Conversation()
+        c.presetID = settings.defaultPreset
         conversations.insert(c, at: 0)
         currentID = c.id
         save()
     }
 
     func select(_ id: UUID) { currentID = id }
+
+    var currentPreset: Preset { Preset.find(current?.presetID ?? settings.defaultPreset) }
+
+    func setPreset(_ id: String) {
+        guard let i = currentIndex else { return }
+        conversations[i].presetID = id
+        save()
+    }
+
+    /// System prompt + temperature for the current conversation.
+    private var effectivePrompt: (String, Double) {
+        let p = currentPreset
+        if p.id == "assistant" { return (settings.systemPrompt, settings.temperature) }
+        return (p.prompt, p.temperature)
+    }
+
+    /// Context window of the route that will answer next.
+    var contextLimit: Int {
+        if case .local? = try? chatRoute(needsVision: false) { return settings.contextSize }
+        return settings.remoteContext
+    }
+
+    /// Approximate tokens the current conversation occupies (like LM Studio's context meter).
+    var contextUsed: Int {
+        guard let c = current else { return 0 }
+        let start = c.summarizedCount ?? 0
+        var total = TokenEstimator.estimate(effectivePrompt.0) + TokenEstimator.estimate(c.summary ?? "")
+        for m in c.messages.dropFirst(start) where m.imageFile == nil {
+            total += TokenEstimator.estimate(Self.stripThinking(m.text))
+            for a in m.attachments ?? [] {
+                total += TokenEstimator.estimate(a.text ?? "") + a.images.count * 800
+            }
+        }
+        return total
+    }
 
     func rename(_ id: UUID, to title: String) {
         if let i = conversations.firstIndex(where: { $0.id == id }) { conversations[i].title = title; save() }
@@ -230,9 +271,15 @@ final class ChatStore: ObservableObject {
     private func buildTurns(idx: Int, localModel: ModelInfo?) -> [ChatTurn] {
         guard let conv = current else { return [] }
         var turns: [ChatTurn] = []
-        let sys = settings.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !sys.isEmpty { turns.append(ChatTurn(role: "system", content: sys)) }
-        let history = conv.messages.dropLast().filter { $0.imageFile == nil }
+        var sys = effectivePrompt.0.trimmingCharacters(in: .whitespacesAndNewlines)
+        let f = DateFormatter(); f.locale = Locale(identifier: "ar"); f.dateStyle = .full
+        sys += "\n\nتاريخ اليوم: \(f.string(from: Date()))."
+        if let summary = conv.summary, !summary.isEmpty {
+            sys += "\n\nملخص ما سبق من هذه المحادثة (للسياق):\n\(summary)"
+        }
+        turns.append(ChatTurn(role: "system", content: sys))
+        let skip = min(conv.summarizedCount ?? 0, max(conv.messages.count - 2, 0))
+        let history = Array(conv.messages.dropFirst(skip).dropLast().filter { $0.imageFile == nil })
         let lastUserIndex = history.lastIndex { $0.role == "user" }
         for (i, m) in history.enumerated() {
             var content = m.role == "assistant" ? Self.stripThinking(m.text) : m.text
@@ -265,9 +312,10 @@ final class ChatStore: ObservableObject {
     }
 
     private func runChat(turns: [ChatTurn], route: ChatRoute, conv: UUID, msg: UUID) {
-        let temperature = settings.temperature
+        let temperature = effectivePrompt.1
         let maxTokens = settings.maxTokens
         let ctx = Int32(settings.contextSize)
+        let policy = settings.overflowPolicy
         isGenerating = true
         switch route {
         case .local: status = "جارٍ تحميل النموذج…"
@@ -275,12 +323,23 @@ final class ChatStore: ObservableObject {
         }
         let modelPath: URL? = { if case .local(let m) = route { return localModels.path(for: m) } else { return nil } }()
         let remote: (OnlineClient, String)? = { if case .remote(let p, let m) = route { return (OnlineClient(provider: p), m) } else { return nil } }()
+        let window = modelPath != nil ? settings.contextSize : settings.remoteContext
+        let budget = max(512, window - min(maxTokens, window / 2))
 
         generationTask = Task { [weak self] in
+            var turns = turns
+            // Context overflow handling (LM Studio-style policies).
+            if TokenEstimator.estimate(turns) > budget {
+                if policy == .summarize, let self,
+                   await self.compact(conv: conv, remote: remote, modelPath: modelPath, ctx: ctx) {
+                    turns = await MainActor.run { self.rebuildTurns(conv: conv, localPath: modelPath) } ?? turns
+                }
+                turns = ContextBuilder.fit(turns, budget: budget, policy: policy == .truncateMiddle ? .truncateMiddle : .rolling)
+            }
             let buffer = StreamBuffer()
             let flusher = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    try? await Task.sleep(nanoseconds: 50_000_000)
                     let chunk = buffer.take()
                     if !chunk.isEmpty {
                         self?.status = nil
@@ -288,26 +347,37 @@ final class ChatStore: ObservableObject {
                     }
                 }
             }
+            let started = Date()
+            var stats = GenerationStats()
             do {
                 if let remote {
-                    try await remote.0.streamChat(model: remote.1, turns: turns, temperature: temperature,
-                                                maxTokens: maxTokens) { buffer.add($0) }
+                    let r = try await remote.0.streamChat(model: remote.1, turns: turns, temperature: temperature,
+                                                          maxTokens: maxTokens) { buffer.add($0) }
+                    stats.tokens = r.tokens; stats.promptTokens = r.promptTokens; stats.stop = r.stop.rawValue
                 } else if let modelPath {
                     let engine = LlamaEngine.shared
                     try await engine.load(path: modelPath.path, contextSize: ctx)
-                    await MainActor.run { self?.status = nil }
+                    await MainActor.run { self?.status = "يقرأ السياق…" }
                     let options = GenerationOptions(temperature: Float(temperature), maxTokens: maxTokens)
-                    try await engine.generate(turns: turns, options: options) { buffer.add($0) }
+                    let r = try await engine.generate(turns: turns, options: options) { buffer.add($0) }
+                    stats.tokens = r.tokens; stats.promptTokens = r.promptTokens; stats.stop = r.stop.rawValue
                 }
             } catch is CancellationError {
+                stats.stop = StopReason.cancelled.rawValue
             } catch let e as URLError where e.code == .cancelled {
+                stats.stop = StopReason.cancelled.rawValue
             } catch {
+                stats.stop = StopReason.error.rawValue
                 await MainActor.run { self?.errorText = error.localizedDescription }
             }
+            stats.duration = Date().timeIntervalSince(started)
+            stats.firstToken = buffer.firstAt.map { $0.timeIntervalSince(started) } ?? stats.duration
             flusher.cancel()
             let rest = buffer.take()
+            let final = stats
             await MainActor.run {
                 if !rest.isEmpty { self?.append(rest, conv: conv, msg: msg) }
+                self?.setStats(final, conv: conv, msg: msg)
                 self?.isGenerating = false
                 self?.status = nil
                 self?.finish(conv: conv, msg: msg)
@@ -315,18 +385,98 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    private func rebuildTurns(conv: UUID, localPath: URL?) -> [ChatTurn]? {
+        guard currentID == conv, let idx = currentIndex else { return nil }
+        let local = localPath.flatMap { p in localModels.installed.first { localModels.path(for: $0) == p } }
+        return buildTurns(idx: idx, localModel: local)
+    }
+
+    /// Summarizes older messages into `Conversation.summary`, keeping the latest exchanges verbatim.
+    private func compact(conv: UUID, remote: (OnlineClient, String)?, modelPath: URL?, ctx: Int32) async -> Bool {
+        guard let ci = conversations.firstIndex(where: { $0.id == conv }) else { return false }
+        let c = conversations[ci]
+        let keep = 6
+        let from = c.summarizedCount ?? 0
+        let upTo = c.messages.count - 2 - keep          // exclude the new pair and recent turns
+        guard upTo > from else { return false }
+        status = "أُلخّص المحادثة الطويلة للحفاظ على السياق…"
+        var transcript = ""
+        for m in c.messages[from..<upTo] where m.imageFile == nil {
+            transcript += (m.role == "user" ? "المستخدم: " : "المساعد: ") + Self.stripThinking(m.text) + "\n\n"
+        }
+        let limit = modelPath != nil ? Int(ctx) * 2 : 60_000
+        if transcript.count > limit { transcript = String(transcript.suffix(limit)) }
+        let turns = [
+            ChatTurn(role: "system", content: "لخّص المحادثة التالية في نقاط عربية موجزة تحفظ الحقائق والقرارات والأسماء والأرقام والتفضيلات وما طلبه المستخدم. لا تضف شيئًا غير موجود. /no_think"),
+            ChatTurn(role: "user", content: (c.summary.map { "الملخص السابق:\n\($0)\n\n" } ?? "") + "المحادثة:\n" + transcript),
+        ]
+        var summary = ""
+        do {
+            if let remote {
+                summary = try await remote.0.complete(model: remote.1, turns: turns, maxTokens: 700)
+            } else if let modelPath {
+                let engine = LlamaEngine.shared
+                try await engine.load(path: modelPath.path, contextSize: ctx)
+                let buffer = StreamBuffer()
+                try await engine.generate(turns: turns, options: GenerationOptions(temperature: 0.2, maxTokens: 500)) { buffer.add($0) }
+                summary = Self.stripThinking(buffer.take()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } catch {
+            DevLog.add("تلخيص السياق ✗", error.localizedDescription, ok: false)
+            return false
+        }
+        guard !summary.isEmpty, let i = conversations.firstIndex(where: { $0.id == conv }) else { return false }
+        conversations[i].summary = summary
+        conversations[i].summarizedCount = upTo
+        DevLog.add("تلخيص السياق ✓", "لُخّصت \(upTo - from) رسالة", ok: true)
+        save()
+        return true
+    }
+
+    private func setStats(_ stats: GenerationStats, conv: UUID, msg: UUID) {
+        guard let ci = conversations.firstIndex(where: { $0.id == conv }),
+              let mi = conversations[ci].messages.firstIndex(where: { $0.id == msg }) else { return }
+        conversations[ci].messages[mi].stats = stats
+    }
+
     private func runImage(prompt: String, route: ImageRoute, conv: UUID, msg: UUID) {
         let ctx = Int32(settings.contextSize)
         let localPath = localModels.activeModel.map { localModels.path(for: $0) }
+        let translator: (OnlineClient, String)? = {
+            guard NetworkMonitor.shared.isOnline else { return nil }
+            if let ref = providers.chatModel, ref.kind == .remote, let p = providers.provider(ref.providerID), p.hasKey {
+                return (OnlineClient(provider: p), ref.model)
+            }
+            return providers.remoteChatModels.first.map { (OnlineClient(provider: $0.provider), $0.model) }
+        }()
         isGenerating = true
         status = "جارٍ رسم الصورة…"
 
         generationTask = Task { [weak self] in
+            let started = Date()
             do {
                 let data: Data
                 switch route {
                 case .remote(let p, let model):
-                    data = try await OnlineClient.generateImage(provider: p, model: model, prompt: prompt)
+                    var finalPrompt = prompt
+                    // Image models (FLUX, SD…) understand English far better than Arabic.
+                    if Self.containsArabic(prompt), let translator {
+                        await MainActor.run { self?.status = "أحسّن وصف الصورة…" }
+                        let turns = [
+                            ChatTurn(role: "system", content: "You are a prompt engineer for image models. Rewrite the user's request as one vivid, detailed English image prompt (subject, style, lighting, composition). Reply with the prompt only."),
+                            ChatTurn(role: "user", content: prompt),
+                        ]
+                        if let out = try? await translator.0.complete(model: translator.1, turns: turns, maxTokens: 200), !out.isEmpty {
+                            finalPrompt = out.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                        } else if let localPath {
+                            finalPrompt = (try? await Self.translate(prompt, modelPath: localPath, ctx: ctx)) ?? prompt
+                        }
+                        await MainActor.run { self?.status = "جارٍ رسم الصورة…" }
+                    } else if Self.containsArabic(prompt), let localPath {
+                        finalPrompt = (try? await Self.translate(prompt, modelPath: localPath, ctx: ctx)) ?? prompt
+                    }
+                    DevLog.add("وصف الصورة", finalPrompt, ok: true)
+                    data = try await OnlineClient.generateImage(provider: p, model: model, prompt: finalPrompt)
                 case .apple:
                     var englishPrompt = prompt
                     if Self.containsArabic(prompt), let localPath {
@@ -338,7 +488,11 @@ final class ChatStore: ObservableObject {
                 }
                 let file = UUID().uuidString + ".png"
                 try data.write(to: Self.imagesDir.appendingPathComponent(file))
-                await MainActor.run { self?.setImage(file, conv: conv, msg: msg) }
+                let elapsed = Date().timeIntervalSince(started)
+                await MainActor.run {
+                    self?.setImage(file, conv: conv, msg: msg)
+                    self?.setStats(GenerationStats(firstToken: elapsed, duration: elapsed, stop: "صورة"), conv: conv, msg: msg)
+                }
             } catch is CancellationError {
             } catch {
                 await MainActor.run { self?.errorText = error.localizedDescription }
@@ -381,6 +535,24 @@ final class ChatStore: ObservableObject {
         msgs.removeLast()
         conversations[idx].messages = msgs
         send(lastUser.text, attachments: lastUser.attachments ?? [])
+    }
+
+    /// Edits a user message and regenerates everything after it.
+    func editAndResend(_ id: UUID, text: String) {
+        guard !isGenerating, let idx = currentIndex,
+              let mi = conversations[idx].messages.firstIndex(where: { $0.id == id }) else { return }
+        let original = conversations[idx].messages[mi]
+        conversations[idx].messages.removeSubrange(mi...)
+        if let n = conversations[idx].summarizedCount, n > mi {
+            conversations[idx].summary = nil; conversations[idx].summarizedCount = nil
+        }
+        send(text, attachments: original.attachments ?? [])
+    }
+
+    func deleteMessage(_ id: UUID) {
+        guard !isGenerating, let idx = currentIndex else { return }
+        conversations[idx].messages.removeAll { $0.id == id }
+        save()
     }
 
     private func append(_ text: String, conv: UUID, msg: UUID) {
@@ -438,7 +610,14 @@ final class ChatStore: ObservableObject {
 /// Thread-safe text accumulator between the engine and the UI.
 final class StreamBuffer: @unchecked Sendable {
     private var text = ""
+    private var first: Date?
     private let lock = NSLock()
-    func add(_ s: String) { lock.lock(); text += s; lock.unlock() }
+    func add(_ s: String) {
+        lock.lock()
+        if first == nil, !s.isEmpty { first = Date() }
+        text += s
+        lock.unlock()
+    }
+    var firstAt: Date? { lock.lock(); defer { lock.unlock() }; return first }
     func take() -> String { lock.lock(); defer { lock.unlock() }; let t = text; text = ""; return t }
 }

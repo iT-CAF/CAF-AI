@@ -53,8 +53,6 @@ struct ModelPickerView: View {
                     Toggle("إذا انقطع الإنترنت استخدم النموذج المحلي", isOn: $providers.fallbackLocal)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.graphite)
             .navigationTitle("النماذج")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

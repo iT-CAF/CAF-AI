@@ -19,89 +19,104 @@ struct ChatView: View {
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var showCamera = false
+    @State private var editing: Message?
     @FocusState private var focused: Bool
+    @Namespace private var glassNS
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if !network.isOnline {
-                    Label("بدون إنترنت — يعمل على الجهاز", systemImage: "wifi.slash")
-                        .font(.caption)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(Theme.amber.opacity(0.15))
-                        .foregroundStyle(Theme.amber)
+            messagesList
+                .background(AppBackdrop())
+                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+                .safeAreaInset(edge: .top, spacing: 0) { banners }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { toolbar }
+                .sheet(isPresented: $showPicker) { ModelPickerView() }
+                .sheet(isPresented: $showSettings) { SettingsView() }
+                .sheet(isPresented: $showHistory) { HistoryView() }
+                .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 6,
+                              matching: .any(of: [.images, .videos]))
+                .fileImporter(isPresented: $showFiles,
+                              allowedContentTypes: [.pdf, .plainText, .text, .image, .movie, .json, .commaSeparatedText, .sourceCode],
+                              allowsMultipleSelection: true) { result in
+                    if case .success(let urls) = result { Task { await addFiles(urls) } }
                 }
-                messagesList
-                if let err = store.errorText {
-                    HStack(alignment: .top) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                        Text(err).frame(maxWidth: .infinity, alignment: .leading)
-                        Button { store.errorText = nil } label: { Image(systemName: "xmark") }
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(Theme.copper)
-                    .padding(10)
-                    .background(Theme.copper.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
-                }
-                inputArea
-            }
-            .background(Theme.graphite.ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showHistory = true } label: { Image(systemName: "line.3.horizontal") }
-                }
-                ToolbarItem(placement: .principal) {
-                    Button { showPicker = true } label: {
-                        HStack(spacing: 6) {
-                            Image("Logo").resizable().frame(width: 22, height: 22).clipShape(RoundedRectangle(cornerRadius: 5))
-                            VStack(spacing: 0) {
-                                Text("كآف AI").font(.headline).foregroundStyle(Theme.bone)
-                                HStack(spacing: 4) {
-                                    Circle().fill(isRemote ? Theme.verdigris : Theme.amber).frame(width: 6, height: 6)
-                                    Text(providers.displayName(currentRef))
-                                        .font(.caption2)
-                                        .foregroundStyle(currentRef == nil ? Theme.copper : Theme.fog)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Theme.fog)
+                .fullScreenCover(isPresented: $showCamera) {
+                    CameraPicker { image in
+                        if let file = AttachmentProcessor.storeImage(image) {
+                            attachments.append(Attachment(kind: .image, name: "صورة", images: [file]))
                         }
                     }
+                    .ignoresSafeArea()
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    Button { store.newConversation() } label: { Image(systemName: "square.and.pencil") }
-                        .disabled(store.isGenerating)
+                .onChange(of: photoItems) { Task { await addPhotos() } }
+                .onAppear {
+                    if models.installed.isEmpty && providers.remoteChatModels.isEmpty { showPicker = true }
                 }
-            }
-            .sheet(isPresented: $showPicker) { ModelPickerView() }
-            .sheet(isPresented: $showSettings) { SettingsView() }
-            .sheet(isPresented: $showHistory) { HistoryView() }
-            .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 6,
-                          matching: .any(of: [.images, .videos]))
-            .fileImporter(isPresented: $showFiles,
-                          allowedContentTypes: [.pdf, .plainText, .text, .image, .movie, .json, .commaSeparatedText, .sourceCode],
-                          allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result { Task { await addFiles(urls) } }
-            }
-            .fullScreenCover(isPresented: $showCamera) {
-                CameraPicker { image in
-                    if let file = AttachmentProcessor.storeImage(image) {
-                        attachments.append(Attachment(kind: .image, name: "صورة", images: [file]))
+        }
+    }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button { showHistory = true } label: { Image(systemName: "sidebar.left") }
+                .accessibilityLabel("المحادثات")
+        }
+        ToolbarItem(placement: .principal) {
+            Button { showPicker = true } label: {
+                HStack(spacing: 6) {
+                    Circle().fill(isRemote ? Theme.verdigris : Theme.amber).frame(width: 7, height: 7)
+                    VStack(spacing: 0) {
+                        Text(providers.displayName(currentRef))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(currentRef == nil ? Theme.copper : Theme.bone)
+                            .lineLimit(1)
+                        Text(isRemote ? "سحابي" : "على الجهاز").font(.caption2).foregroundStyle(Theme.fog)
                     }
+                    Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Theme.fog)
                 }
-                .ignoresSafeArea()
+                .frame(maxWidth: 220)
             }
-            .onChange(of: photoItems) { Task { await addPhotos() } }
-            .onAppear {
-                if models.installed.isEmpty && providers.remoteChatModels.isEmpty { showPicker = true }
+            .accessibilityLabel("اختيار النموذج")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
+                .accessibilityLabel("الإعدادات")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { store.newConversation() } label: { Image(systemName: "square.and.pencil") }
+                .disabled(store.isGenerating)
+                .accessibilityLabel("محادثة جديدة")
+        }
+    }
+
+    @ViewBuilder
+    private var banners: some View {
+        VStack(spacing: 6) {
+            if !network.isOnline {
+                Label("بدون إنترنت — يعمل على الجهاز", systemImage: "wifi.slash")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .liquidGlass(Capsule(), tint: Theme.amber.opacity(0.4))
+            }
+            if let err = store.errorText {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.copper)
+                    Text(err).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                    Button { withAnimation { store.errorText = nil } } label: { Image(systemName: "xmark").font(.footnote.weight(.bold)) }
+                        .foregroundStyle(Theme.fog)
+                }
+                .padding(12)
+                .liquidGlass(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Theme.copper.opacity(0.25))
+                .padding(.horizontal, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .padding(.top, 4)
+        .animation(.snappy, value: store.errorText)
     }
 
     private var currentRef: ModelRef? {
@@ -114,35 +129,53 @@ struct ChatView: View {
 
     private var messages: [Message] { store.current?.messages ?? [] }
 
+    // MARK: Messages
+
     private var messagesList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 16) {
-                    if messages.isEmpty { EmptyState(onPick: { s, image in input = s; imageMode = image; focused = true }) }
+                LazyVStack(spacing: 22) {
+                    if messages.isEmpty {
+                        EmptyState(onPick: { s, image in input = s; imageMode = image; focused = true })
+                    }
+                    if let c = store.current, c.summary != nil {
+                        Label("لُخّصت الرسائل الأقدم تلقائيًا للحفاظ على السياق", systemImage: "rectangle.compress.vertical")
+                            .font(.caption2).foregroundStyle(Theme.fog)
+                    }
                     ForEach(messages) { msg in
+                        let isLast = msg.id == messages.last?.id
                         MessageBubble(message: msg,
-                                      isStreaming: store.isGenerating && msg.id == messages.last?.id,
-                                      status: msg.id == messages.last?.id ? store.status : nil,
-                                      onRegenerate: msg.id == messages.last?.id && msg.role == "assistant" && !store.isGenerating
-                                        ? { store.regenerate() } : nil)
+                                      isStreaming: store.isGenerating && isLast,
+                                      status: isLast ? store.status : nil,
+                                      showStats: settings.showStats,
+                                      onRegenerate: isLast && msg.role == "assistant" && !store.isGenerating
+                                        ? { store.regenerate() } : nil,
+                                      onEdit: msg.role == "user" && !store.isGenerating ? { editing = msg } : nil,
+                                      onDelete: !store.isGenerating ? { store.deleteMessage(msg.id) } : nil)
                             .id(msg.id)
                     }
-                    Color.clear.frame(height: 4).id("bottom")
+                    Color.clear.frame(height: 2).id("bottom")
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
             }
+            .softScrollEdges()
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.last?.text) { proxy.scrollTo("bottom", anchor: .bottom) }
             .onChange(of: messages.last?.imageFile) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             .onChange(of: messages.count) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             .onChange(of: store.currentID) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+        .sheet(item: $editing) { m in
+            EditMessageSheet(original: m.text) { text in store.editAndResend(m.id, text: text) }
         }
     }
 
-    // MARK: Input
+    // MARK: Composer (Liquid Glass)
 
-    private var inputArea: some View {
+    private var composer: some View {
         VStack(spacing: 8) {
             if !attachments.isEmpty || processing {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -152,76 +185,105 @@ struct ChatView: View {
                         }
                         if processing { ProgressView().padding(.horizontal) }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                 }
             }
-            if imageMode {
-                HStack {
-                    Label("وضع توليد الصور · \(providers.imageModel.map { providers.displayName($0) } ?? "تلقائي")", systemImage: "wand.and.stars")
-                    Spacer()
-                    Button { imageMode = false } label: { Image(systemName: "xmark.circle.fill") }
+            GlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    presetMenu
+                    if imageMode {
+                        Button { withAnimation(.snappy) { imageMode = false } } label: {
+                            Label(providers.imageModel.map { providers.displayName($0) } ?? "توليد صورة", systemImage: "wand.and.stars")
+                                .font(.caption.weight(.semibold)).lineLimit(1)
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                        }
+                        .foregroundStyle(Theme.verdigris)
+                        .liquidGlass(Capsule(), tint: Theme.verdigris.opacity(0.25), interactive: true)
+                    }
+                    Spacer(minLength: 0)
+                    ContextMeter(used: store.contextUsed, limit: store.contextLimit)
                 }
-                .font(.caption)
-                .foregroundStyle(Theme.verdigris)
                 .padding(.horizontal, 16)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                Menu {
-                    Button { showPhotos = true } label: { Label("صور وفيديو", systemImage: "photo.on.rectangle") }
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        Button { showCamera = true } label: { Label("الكاميرا", systemImage: "camera") }
-                    }
-                    Button { showFiles = true } label: { Label("ملف (PDF، نص، فيديو)", systemImage: "doc") }
-                    Divider()
-                    Button { imageMode.toggle() } label: {
-                        Label(imageMode ? "إلغاء توليد الصور" : "توليد صورة", systemImage: "wand.and.stars")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 42, height: 42)
-                        .background(Theme.slate)
-                        .foregroundStyle(Theme.bone)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(Theme.line))
+            GlassGroup(spacing: 10) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    attachMenu
+                    TextField(imageMode ? "صف الصورة اللي تبغاها…" : "اسأل كآف AI…", text: $input, axis: .vertical)
+                        .lineLimit(1...7)
+                        .focused($focused)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 46)
+                        .liquidGlass(RoundedRectangle(cornerRadius: 23, style: .continuous))
+                    sendButton
                 }
+                .padding(.horizontal, 12)
+            }
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+    }
 
-                TextField(imageMode ? "صف الصورة اللي تبغاها…" : "اسأل كآف AI…", text: $input, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .foregroundStyle(Theme.bone)
-                    .background(Theme.slate)
-                    .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous).stroke(imageMode ? Theme.verdigris : Theme.line))
-
-                if store.isGenerating {
-                    Button { store.stop() } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 16, weight: .bold))
-                            .frame(width: 42, height: 42)
-                            .background(Theme.copper)
-                            .foregroundStyle(Theme.graphite)
-                            .clipShape(Circle())
-                    }
-                } else {
-                    Button { send() } label: {
-                        Image(systemName: imageMode ? "wand.and.stars" : "arrow.up")
-                            .font(.system(size: 18, weight: .bold))
-                            .frame(width: 42, height: 42)
-                            .background(canSend ? (imageMode ? Theme.verdigris : Theme.amber) : Theme.line)
-                            .foregroundStyle(Theme.graphite)
-                            .clipShape(Circle())
-                    }
-                    .disabled(!canSend)
+    private var presetMenu: some View {
+        Menu {
+            ForEach(Preset.all) { p in
+                Button { store.setPreset(p.id) } label: {
+                    Label(p.name, systemImage: store.currentPreset.id == p.id ? "checkmark" : p.icon)
                 }
             }
-            .padding(.horizontal, 12)
+        } label: {
+            Label(store.currentPreset.name, systemImage: store.currentPreset.icon)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .foregroundStyle(Theme.bone)
+                .liquidGlass(Capsule(), interactive: true)
         }
-        .padding(.vertical, 10)
-        .background(Theme.graphite)
-        .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .top)
+        .accessibilityLabel("قالب المساعد")
+    }
+
+    private var attachMenu: some View {
+        Menu {
+            Button { showPhotos = true } label: { Label("صور وفيديو", systemImage: "photo.on.rectangle") }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button { showCamera = true } label: { Label("الكاميرا", systemImage: "camera") }
+            }
+            Button { showFiles = true } label: { Label("ملف (PDF، نص، فيديو)", systemImage: "doc") }
+            Divider()
+            Button { withAnimation(.snappy) { imageMode.toggle() } } label: {
+                Label(imageMode ? "إلغاء توليد الصور" : "توليد صورة", systemImage: "wand.and.stars")
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(Theme.bone)
+                .frame(width: 46, height: 46)
+                .liquidGlass(Circle(), interactive: true)
+        }
+        .accessibilityLabel("إرفاق")
+    }
+
+    @ViewBuilder
+    private var sendButton: some View {
+        if store.isGenerating {
+            Button { store.stop() } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .liquidGlass(Circle(), tint: Theme.copper, interactive: true)
+            }
+            .accessibilityLabel("إيقاف")
+        } else {
+            Button { send() } label: {
+                Image(systemName: imageMode ? "wand.and.stars" : "arrow.up")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(canSend ? .white : Theme.fog)
+                    .frame(width: 46, height: 46)
+                    .liquidGlass(Circle(), tint: canSend ? (imageMode ? Theme.verdigris : Theme.amber) : nil, interactive: true)
+            }
+            .disabled(!canSend)
+            .accessibilityLabel("إرسال")
+        }
     }
 
     private var canSend: Bool {
@@ -264,6 +326,62 @@ struct ChatView: View {
     }
 }
 
+/// LM Studio-style context usage indicator.
+struct ContextMeter: View {
+    let used: Int
+    let limit: Int
+
+    private var ratio: Double { limit > 0 ? min(Double(used) / Double(limit), 1) : 0 }
+    private var color: Color { ratio > 0.9 ? Theme.copper : ratio > 0.7 ? Theme.amber : Theme.verdigris }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ZStack {
+                Circle().stroke(Theme.line, lineWidth: 3)
+                Circle().trim(from: 0, to: ratio).stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 14, height: 14)
+            Text("\(Self.short(used)) / \(Self.short(limit))")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(Theme.fog)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .liquidGlass(Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("السياق المستخدم \(used) من \(limit) رمز")
+    }
+
+    static func short(_ n: Int) -> String {
+        n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)"
+    }
+}
+
+struct EditMessageSheet: View {
+    let original: String
+    var onSend: (String) -> Void
+    @State private var text = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            TextEditor(text: $text)
+                .padding()
+                .navigationTitle("تعديل الرسالة")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("إلغاء") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("إرسال") { onSend(text); dismiss() }
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .onAppear { text = original }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 /// Video from the photo library, copied to a temp file.
 struct MovieFile: Transferable {
     let url: URL
@@ -301,10 +419,8 @@ struct AttachmentChip: View {
         }
         .padding(5)
         .padding(.trailing, 4)
-        .background(Theme.slate)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
         .foregroundStyle(Theme.bone)
+        .liquidGlass(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -349,10 +465,11 @@ private struct EmptyState: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Image("Logo").resizable().frame(width: 72, height: 72)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.top, 40)
-            Text("كآف AI").font(.title.bold()).foregroundStyle(Theme.bone)
+            Image("Logo").resizable().frame(width: 76, height: 76)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .shadow(color: Theme.amber.opacity(0.35), radius: 24, y: 8)
+                .padding(.top, 36)
+            Text("كآف AI").font(.largeTitle.bold()).foregroundStyle(Theme.bone)
             Text("محادثة، فهم الصور والفيديو، توليد صور، وقراءة الملفات — أونلاين بأقوى النماذج أو بدون إنترنت على جهازك.")
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
@@ -366,7 +483,7 @@ private struct EmptyState: View {
                             Text(s.text).font(.callout).foregroundStyle(Theme.bone).multilineTextAlignment(.leading)
                             Spacer()
                         }
-                        .padding(12)
+                        .padding(14)
                         .cafCard()
                     }
                 }

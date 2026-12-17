@@ -36,8 +36,6 @@ struct ProvidersView: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.graphite)
             .navigationTitle("المزوّدون ومفاتيح API")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { dismiss() } } }
@@ -80,6 +78,9 @@ struct ProviderEditor: View {
     @State private var search = ""
     @State private var busy = false
     @State private var message: String?
+    @State private var testImage: UIImage?
+    @State private var imageBusy = false
+    @State private var imageMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -167,8 +168,27 @@ struct ProviderEditor: View {
                             }.disabled(newImageModel.isEmpty)
                         }
                     }
+                    if provider.imageAPI != .none {
+                        Button { Task { await testImageGeneration() } } label: {
+                            HStack {
+                                Label("اختبار توليد صورة", systemImage: "photo.badge.checkmark")
+                                if imageBusy { Spacer(); ProgressView() }
+                            }
+                        }
+                        .disabled(imageBusy || provider.imageModels.isEmpty)
+                        if let imageMessage {
+                            Text(imageMessage).font(.caption).foregroundStyle(Theme.fog).textSelection(.enabled)
+                        }
+                        if let testImage {
+                            Image(uiImage: testImage).resizable().scaledToFit()
+                                .frame(maxHeight: 220)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
                 } header: {
                     Text("توليد الصور")
+                } footer: {
+                    Text("اضغط على نموذج لجعله الافتراضي. NVIDIA: الصق مفتاح nvapi- نفسه، والنماذج المجانية: flux.1-schnell (الأسرع) و flux.1-dev و flux-3-image-klein.")
                 }
 
                 if !fetched.isEmpty {
@@ -189,8 +209,6 @@ struct ProviderEditor: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.graphite)
             .navigationTitle(provider.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -221,6 +239,28 @@ struct ProviderEditor: View {
         }
         if providers.imageModel == nil, provider.hasKey, provider.imageAPI != .none, let m = provider.imageModels.first {
             providers.imageModel = ModelRef(kind: .remote, providerID: provider.id, model: m)
+        }
+    }
+
+    private func testImageGeneration() async {
+        save()
+        guard let p = providers.provider(provider.id), p.hasKey else {
+            imageMessage = "✗ أضف مفتاح API أولًا."; return
+        }
+        let ref = providers.imageModel
+        let model = (ref?.providerID == p.id ? ref?.model : nil) ?? p.imageModels.first ?? ""
+        imageBusy = true
+        imageMessage = "جارٍ التوليد بـ \(model)…"
+        testImage = nil
+        defer { imageBusy = false }
+        let started = Date()
+        do {
+            let data = try await OnlineClient.generateImage(provider: p, model: model,
+                                                            prompt: "A cup of Arabic coffee next to a brass dallah, warm cinematic light")
+            testImage = UIImage(data: data)
+            imageMessage = String(format: "✓ نجح التوليد في %.1f ث", Date().timeIntervalSince(started))
+        } catch {
+            imageMessage = "✗ " + error.localizedDescription + "\nالتفاصيل في الإعدادات ← سجل المطوّر."
         }
     }
 

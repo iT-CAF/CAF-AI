@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var showProviders = false
     @State private var showLocal = false
     @State private var showPicker = false
+    @AppStorage("appearance") private var appearance = 0
 
     var body: some View {
         NavigationStack {
@@ -30,10 +31,38 @@ struct SettingsView: View {
                     Toggle("الرجوع للنموذج المحلي عند انقطاع الإنترنت", isOn: $providers.fallbackLocal)
                 }
 
-                Section("شخصية المساعد") {
+                Section {
+                    Picker("القالب الافتراضي للمحادثات الجديدة", selection: $settings.defaultPreset) {
+                        ForEach(Preset.all) { p in Label(p.name, systemImage: p.icon).tag(p.id) }
+                    }
                     TextEditor(text: $settings.systemPrompt)
-                        .frame(minHeight: 120)
+                        .frame(minHeight: 140)
+                        .font(.callout)
                     Button("استعادة الافتراضي") { settings.systemPrompt = AppSettings.defaultPrompt }
+                } header: {
+                    Text("شخصية المساعد")
+                } footer: {
+                    Text("التعليمات أعلاه لقالب «مساعد عام». القوالب الأخرى (مبرمج، مترجم، كاتب، محلل، معلّم) تُختار من زر القالب فوق مربع الكتابة.")
+                }
+
+                Section {
+                    Picker("عند امتلاء السياق", selection: $settings.overflowRaw) {
+                        ForEach(OverflowPolicy.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    Picker("سياق النماذج السحابية", selection: $settings.remoteContext) {
+                        Text("8K").tag(8000)
+                        Text("32K — موصى به").tag(32000)
+                        Text("128K").tag(128000)
+                    }
+                    Picker("ذاكرة النموذج المحلي", selection: $settings.contextSize) {
+                        Text("2K — أخف").tag(2048)
+                        Text("4K — موصى به").tag(4096)
+                        Text("8K — للأجهزة الحديثة").tag(8192)
+                    }
+                } header: {
+                    Text("السياق والذاكرة")
+                } footer: {
+                    Text(settings.overflowPolicy.help)
                 }
 
                 Section {
@@ -47,15 +76,28 @@ struct SettingsView: View {
                         Text("طويل (2048)").tag(2048)
                         Text("طويل جدًا (8192)").tag(8192)
                     }
-                    Picker("ذاكرة النموذج المحلي", selection: $settings.contextSize) {
-                        Text("2K — أخف").tag(2048)
-                        Text("4K — موصى به").tag(4096)
-                        Text("8K — للأجهزة الحديثة").tag(8192)
-                    }
                     Toggle("وضع التفكير (Qwen 3 المحلي)", isOn: $settings.thinking)
-                    Toggle("اهتزاز خفيف عند انتهاء الرد", isOn: $settings.haptics)
                 } header: {
                     Text("التوليد")
+                }
+
+                Section("المظهر") {
+                    Picker("المظهر", selection: $appearance) {
+                        Text("تلقائي").tag(0)
+                        Text("فاتح").tag(1)
+                        Text("داكن").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("إظهار إحصاءات الرد (السرعة والرموز)", isOn: $settings.showStats)
+                    Toggle("اهتزاز خفيف عند انتهاء الرد", isOn: $settings.haptics)
+                }
+
+                Section {
+                    NavigationLink { DevLogView() } label: {
+                        Label("سجل المطوّر", systemImage: "terminal")
+                    }
+                } footer: {
+                    Text("يعرض كل طلب للمزوّدين: الحالة، الزمن، والأخطاء — مفيد لمعرفة سبب فشل توليد الصور.")
                 }
 
                 Section {
@@ -85,8 +127,6 @@ struct SettingsView: View {
                     Text("برمجة وتصميم كآف · by CAF").font(.caption).foregroundStyle(Theme.fog)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.graphite)
             .navigationTitle("الإعدادات")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { dismiss() } } }
@@ -149,8 +189,6 @@ struct HistoryView: View {
                 .onDelete { idx in store.delete(idx.map { filtered[$0].id }) }
             }
             .searchable(text: $search, prompt: "ابحث في المحادثات")
-            .scrollContentBackground(.hidden)
-            .background(Theme.graphite)
             .navigationTitle("المحادثات")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -167,5 +205,46 @@ struct HistoryView: View {
             }
         }
         .environment(\.layoutDirection, .rightToLeft)
+    }
+}
+
+
+/// Request/response log (like LM Studio's developer console).
+struct DevLogView: View {
+    @ObservedObject private var log = DevLog.shared
+
+    var body: some View {
+        List {
+            if log.entries.isEmpty {
+                ContentUnavailableView("لا توجد طلبات بعد", systemImage: "terminal",
+                                       description: Text("أرسل رسالة أو ولّد صورة وستظهر التفاصيل هنا."))
+            }
+            ForEach(log.entries) { e in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Image(systemName: e.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                            .foregroundStyle(e.ok ? Theme.verdigris : Theme.copper)
+                        Text(e.title).font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(e.date, style: .time).font(.caption2).foregroundStyle(Theme.fog)
+                    }
+                    Text(e.detail)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(Theme.fog)
+                        .textSelection(.enabled)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contextMenu {
+                    Button { UIPasteboard.general.string = e.title + "\n" + e.detail } label: { Label("نسخ", systemImage: "doc.on.doc") }
+                }
+            }
+        }
+        .navigationTitle("سجل المطوّر")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("مسح") { log.clear() }.disabled(log.entries.isEmpty)
+            }
+        }
     }
 }

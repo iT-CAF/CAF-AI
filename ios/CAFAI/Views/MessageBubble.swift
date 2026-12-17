@@ -41,85 +41,136 @@ struct MessageBubble: View {
     let message: Message
     var isStreaming: Bool
     var status: String?
+    var showStats: Bool = true
     var onRegenerate: (() -> Void)?
+    var onEdit: (() -> Void)?
+    var onDelete: (() -> Void)?
     @State private var showThinking = false
+    @State private var copied = false
     @ObservedObject private var speaker = Speaker.shared
 
     var body: some View {
-        if message.role == "user" {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let atts = message.attachments, !atts.isEmpty {
-                        UserAttachments(attachments: atts)
-                    }
-                    if !message.text.isEmpty {
-                        Text(message.text)
-                            .foregroundStyle(Theme.graphite)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Theme.amber)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .textSelection(.enabled)
-                    }
+        if message.role == "user" { userBody } else { assistantBody }
+    }
+
+    private var userBody: some View {
+        HStack(alignment: .top) {
+            Spacer(minLength: 48)
+            VStack(alignment: .trailing, spacing: 6) {
+                if let atts = message.attachments, !atts.isEmpty {
+                    UserAttachments(attachments: atts)
                 }
-                Spacer(minLength: 40)
-            }
-            .contextMenu { copyButton }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                let parts = Self.split(message.text)
-                if let thinking = parts.thinking {
-                    Button { withAnimation { showThinking.toggle() } } label: {
-                        Label(parts.thinkingDone ? "فكّر" : "يفكّر…", systemImage: "brain")
-                            .font(.caption)
-                            .foregroundStyle(Theme.verdigris)
-                    }
-                    if showThinking {
-                        Text(thinking).font(.caption).foregroundStyle(Theme.fog)
-                    }
-                }
-                if let status {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(status).font(.footnote) }
-                        .foregroundStyle(Theme.fog)
-                } else if parts.answer.isEmpty && isStreaming {
-                    TypingDots()
-                }
-                if let file = message.imageFile,
-                   let ui = UIImage(contentsOfFile: ChatStore.imagesDir.appendingPathComponent(file).path) {
-                    GeneratedImageView(image: ui)
-                }
-                if !parts.answer.isEmpty {
-                    MarkdownText(text: parts.answer)
-                }
-                if !isStreaming && (!parts.answer.isEmpty || message.imageFile != nil) {
-                    HStack(spacing: 16) {
-                        if !parts.answer.isEmpty {
-                            Button { UIPasteboard.general.string = parts.answer } label: { Image(systemName: "doc.on.doc") }
-                        }
-                        if !parts.answer.isEmpty {
-                            Button { speaker.toggle(message.id, text: parts.answer) } label: {
-                                Image(systemName: speaker.speakingID == message.id ? "speaker.slash" : "speaker.wave.2")
-                            }
-                            ShareLink(item: parts.answer) { Image(systemName: "square.and.arrow.up") }
-                        }
-                        if let onRegenerate {
-                            Button(action: onRegenerate) { Image(systemName: "arrow.clockwise") }
-                        }
-                        Spacer()
-                        if let source = message.source {
-                            Label((message.model.map { $0 + " · " } ?? "") + source,
-                                  systemImage: source == "أونلاين" ? "cloud" : "iphone")
-                                .font(.caption2)
-                                .lineLimit(1)
-                        }
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(Theme.fog)
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .foregroundStyle(Theme.bone)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 10)
+                        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .textSelection(.enabled)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contextMenu { copyButton }
         }
+        .environment(\.layoutDirection, .rightToLeft)
+        .contextMenu {
+            copyButton
+            if let onEdit { Button(action: onEdit) { Label("تعديل وإعادة الإرسال", systemImage: "pencil") } }
+            if let onDelete { Button(role: .destructive, action: onDelete) { Label("حذف", systemImage: "trash") } }
+        }
+    }
+
+    private var assistantBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            let parts = Self.split(message.text)
+            if let thinking = parts.thinking {
+                Button { withAnimation(.snappy) { showThinking.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "brain")
+                        Text(parts.thinkingDone ? "مراحل التفكير" : "يفكّر…")
+                        Image(systemName: showThinking ? "chevron.up" : "chevron.down").font(.caption2)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.verdigris)
+                }
+                if showThinking {
+                    Text(thinking)
+                        .font(.caption)
+                        .foregroundStyle(Theme.fog)
+                        .padding(.leading, 10)
+                        .overlay(alignment: .leading) { Rectangle().fill(Theme.verdigris.opacity(0.5)).frame(width: 2) }
+                }
+            }
+            if let status {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(status).font(.footnote) }
+                    .foregroundStyle(Theme.fog)
+            } else if parts.answer.isEmpty && isStreaming {
+                TypingDots()
+            }
+            if let file = message.imageFile,
+               let ui = UIImage(contentsOfFile: ChatStore.imagesDir.appendingPathComponent(file).path) {
+                GeneratedImageView(image: ui)
+            }
+            if !parts.answer.isEmpty {
+                MarkdownView(text: parts.answer)
+            }
+            if !isStreaming && (!parts.answer.isEmpty || message.imageFile != nil) {
+                actionRow(answer: parts.answer)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu {
+            copyButton
+            if let onDelete { Button(role: .destructive, action: onDelete) { Label("حذف", systemImage: "trash") } }
+        }
+    }
+
+    private func actionRow(answer: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 18) {
+                if !answer.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = answer
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                    } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
+                        .accessibilityLabel("نسخ")
+                    Button { speaker.toggle(message.id, text: answer) } label: {
+                        Image(systemName: speaker.speakingID == message.id ? "speaker.slash" : "speaker.wave.2")
+                    }
+                    .accessibilityLabel("قراءة بصوت")
+                    ShareLink(item: answer) { Image(systemName: "square.and.arrow.up") }
+                }
+                if let onRegenerate {
+                    Button(action: onRegenerate) { Image(systemName: "arrow.clockwise") }
+                        .accessibilityLabel("إعادة التوليد")
+                }
+                Spacer()
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.fog)
+            if showStats { statsLine }
+        }
+    }
+
+    private var statsLine: some View {
+        HStack(spacing: 8) {
+            if let source = message.source {
+                Label(message.model ?? source, systemImage: source == "أونلاين" ? "cloud" : "iphone")
+                    .lineLimit(1)
+            }
+            if let st = message.stats {
+                if st.tokensPerSecond > 0 {
+                    Label(String(format: "%.1f رمز/ث", st.tokensPerSecond), systemImage: "bolt.fill")
+                }
+                if st.tokens > 0 { Text("\(st.tokens) رمز") }
+                Text(String(format: "%.1fث", st.firstToken > 0 && st.tokens > 0 ? st.firstToken : st.duration))
+                if !st.stop.isEmpty && st.stop != StopReason.eos.rawValue {
+                    Text(st.stop).foregroundStyle(st.stop == StopReason.error.rawValue ? Theme.copper : Theme.amber)
+                }
+            }
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(Theme.fog.opacity(0.85))
+        .labelStyle(CompactLabel())
     }
 
     private var copyButton: some View {
@@ -141,84 +192,223 @@ struct MessageBubble: View {
     }
 }
 
-/// Renders paragraphs with inline Markdown and fenced code blocks.
-struct MarkdownText: View {
+private struct CompactLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon; configuration.title }
+    }
+}
+
+// MARK: - Markdown
+
+/// Block-level Markdown renderer: headings, lists, numbered lists, quotes, tables, rules and code.
+struct MarkdownView: View {
     let text: String
 
+    enum Block: Hashable {
+        case heading(Int, String)
+        case paragraph(String)
+        case bullet([String])
+        case numbered([String])
+        case quote(String)
+        case code(String, String)
+        case table([[String]])
+        case rule
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .code(let code, let lang):
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text(lang.isEmpty ? "code" : lang).font(.caption2.monospaced()).foregroundStyle(Theme.fog)
-                            Spacer()
-                            Button { UIPasteboard.general.string = code } label: {
-                                Image(systemName: "doc.on.doc").font(.caption)
-                            }
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Theme.line.opacity(0.5))
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(.footnote, design: .monospaced))
-                                .foregroundStyle(Theme.bone)
-                                .textSelection(.enabled)
-                                .padding(10)
-                        }
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(Self.parse(text).enumerated()), id: \.offset) { _, block in
+                view(for: block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func view(for block: Block) -> some View {
+        switch block {
+        case .heading(let level, let t):
+            Text(Self.inline(t))
+                .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+                .foregroundStyle(Theme.bone)
+                .padding(.top, 4)
+        case .paragraph(let t):
+            Text(Self.inline(t))
+                .font(.body)
+                .lineSpacing(4)
+                .foregroundStyle(Theme.bone)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        case .bullet(let items):
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle().fill(Theme.amber).frame(width: 5, height: 5).offset(y: -2)
+                        Text(Self.inline(item)).lineSpacing(3).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .environment(\.layoutDirection, .leftToRight)
-                    .cafCard()
-                case .text(let t):
-                    Text(Self.attributed(t))
-                        .foregroundStyle(Theme.bone)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .foregroundStyle(Theme.bone)
+        case .numbered(let items):
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { i, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(i + 1).").font(.body.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.amber)
+                        Text(Self.inline(item)).lineSpacing(3).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .foregroundStyle(Theme.bone)
+        case .quote(let t):
+            Text(Self.inline(t))
+                .italic()
+                .foregroundStyle(Theme.fog)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.amber.opacity(0.6)).frame(width: 3) }
+        case .code(let code, let lang):
+            CodeBlock(code: code, lang: lang)
+        case .table(let rows):
+            TableBlock(rows: rows)
+        case .rule:
+            Divider()
         }
     }
 
-    enum Block { case text(String), code(String, String) }
+    static func inline(_ s: String) -> AttributedString {
+        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s)
+    }
 
-    private var blocks: [Block] {
-        var result: [Block] = []
-        var buffer: [String] = []
+    static func parse(_ text: String) -> [Block] {
+        var blocks: [Block] = []
+        var para: [String] = []
+        var bullets: [String] = []
+        var numbers: [String] = []
+        var quote: [String] = []
+        var table: [[String]] = []
+        var code: [String] = []
         var inCode = false
         var lang = ""
-        for line in text.components(separatedBy: "\n") {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                if inCode {
-                    result.append(.code(buffer.joined(separator: "\n"), lang))
-                    buffer = []; inCode = false
-                } else {
-                    if !buffer.isEmpty { result.append(.text(buffer.joined(separator: "\n"))) }
-                    buffer = []; inCode = true
-                    lang = line.trimmingCharacters(in: .whitespaces).dropFirst(3).trimmingCharacters(in: .whitespaces)
-                }
-            } else {
-                buffer.append(line)
-            }
-        }
-        if !buffer.isEmpty { result.append(inCode ? .code(buffer.joined(separator: "\n"), lang) : .text(buffer.joined(separator: "\n"))) }
-        return result
-    }
 
-    static func attributed(_ s: String) -> AttributedString {
-        // Turn "# Title" into bold lines and "- item" into bullets, keep inline markdown.
-        let lines = s.components(separatedBy: "\n").map { line -> String in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("#") {
-                let title = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
-                return "**\(title)**"
-            }
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") { return "• " + String(trimmed.dropFirst(2)) }
-            return line
+        func flush() {
+            if !para.isEmpty { blocks.append(.paragraph(para.joined(separator: "\n"))); para = [] }
+            if !bullets.isEmpty { blocks.append(.bullet(bullets)); bullets = [] }
+            if !numbers.isEmpty { blocks.append(.numbered(numbers)); numbers = [] }
+            if !quote.isEmpty { blocks.append(.quote(quote.joined(separator: "\n"))); quote = [] }
+            if !table.isEmpty { blocks.append(.table(table)); table = [] }
         }
-        let joined = lines.joined(separator: "\n")
-        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: joined, options: opts)) ?? AttributedString(joined)
+
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") {
+                if inCode {
+                    blocks.append(.code(code.joined(separator: "\n"), lang)); code = []; inCode = false
+                } else {
+                    flush(); inCode = true
+                    lang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                }
+                continue
+            }
+            if inCode { code.append(raw); continue }
+            if line.isEmpty { flush(); continue }
+
+            if line.hasPrefix("#") {
+                let level = line.prefix(while: { $0 == "#" }).count
+                let title = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                if level <= 6, !title.isEmpty { flush(); blocks.append(.heading(level, title)); continue }
+            }
+            if line == "---" || line == "***" || line == "___" { flush(); blocks.append(.rule); continue }
+            if line.hasPrefix("|") {
+                let cells = line.trimmingCharacters(in: CharacterSet(charactersIn: "|"))
+                    .components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+                if cells.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ "-:".contains($0) }) }) { continue }
+                if table.isEmpty { flush() }
+                table.append(cells); continue
+            }
+            if line.hasPrefix(">") {
+                if quote.isEmpty { flush() }
+                quote.append(String(line.dropFirst()).trimmingCharacters(in: .whitespaces)); continue
+            }
+            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+                if bullets.isEmpty { flush() }
+                bullets.append(String(line.dropFirst(2))); continue
+            }
+            if let dot = line.firstIndex(where: { $0 == "." || $0 == ")" }),
+               line[..<dot].allSatisfy(\.isNumber), !line[..<dot].isEmpty,
+               line.index(after: dot) < line.endIndex, line[line.index(after: dot)] == " " {
+                if numbers.isEmpty { flush() }
+                numbers.append(String(line[line.index(dot, offsetBy: 2)...])); continue
+            }
+            if !bullets.isEmpty || !numbers.isEmpty || !quote.isEmpty || !table.isEmpty { flush() }
+            para.append(raw)
+        }
+        if inCode { blocks.append(.code(code.joined(separator: "\n"), lang)) }
+        flush()
+        return blocks
+    }
+}
+
+private struct CodeBlock: View {
+    let code: String
+    let lang: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(lang.isEmpty ? "code" : lang).font(.caption.monospaced()).foregroundStyle(Theme.fog)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    Label(copied ? "نُسخ" : "نسخ", systemImage: copied ? "checkmark" : "doc.on.doc").font(.caption)
+                }
+                .foregroundStyle(Theme.fog)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Theme.line.opacity(0.25))
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(Theme.bone)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line.opacity(0.6), lineWidth: 0.5))
+    }
+}
+
+private struct TableBlock: View {
+    let rows: [[String]]
+
+    var body: some View {
+        let columns = rows.map(\.count).max() ?? 0
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
+                    GridRow {
+                        ForEach(0..<columns, id: \.self) { c in
+                            Text(MarkdownView.inline(c < row.count ? row[c] : ""))
+                                .font(r == 0 ? .subheadline.weight(.semibold) : .subheadline)
+                                .padding(.horizontal, 10).padding(.vertical, 8)
+                                .frame(minWidth: 70, alignment: .leading)
+                                .background(r == 0 ? Theme.amber.opacity(0.14) : (r % 2 == 0 ? Theme.line.opacity(0.12) : .clear))
+                        }
+                    }
+                }
+            }
+            .foregroundStyle(Theme.bone)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line.opacity(0.6), lineWidth: 0.5))
+        }
     }
 }
 
@@ -247,9 +437,9 @@ struct GeneratedImageView: View {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFit()
-                .frame(maxWidth: 320)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line))
+                .frame(maxWidth: 340)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
             HStack(spacing: 16) {
                 Button {
                     UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
@@ -261,7 +451,7 @@ struct GeneratedImageView: View {
                     Label("مشاركة", systemImage: "square.and.arrow.up")
                 }
             }
-            .font(.footnote)
+            .font(.footnote.weight(.medium))
             .foregroundStyle(Theme.amber)
         }
     }

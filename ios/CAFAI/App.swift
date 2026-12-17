@@ -6,17 +6,7 @@ struct CAFAIApp: App {
     @StateObject private var models = ModelManager.shared
     @StateObject private var settings = AppSettings.shared
     @StateObject private var providers = ProviderStore.shared
-
-    init() {
-        let nav = UINavigationBarAppearance()
-        nav.configureWithOpaqueBackground()
-        nav.backgroundColor = UIColor(Theme.graphite)
-        nav.shadowColor = UIColor(Theme.line)
-        nav.titleTextAttributes = [.foregroundColor: UIColor(Theme.bone)]
-        nav.largeTitleTextAttributes = [.foregroundColor: UIColor(Theme.bone)]
-        UINavigationBar.appearance().standardAppearance = nav
-        UINavigationBar.appearance().scrollEdgeAppearance = nav
-    }
+    @AppStorage("appearance") private var appearance = 0   // 0 system · 1 light · 2 dark
 
     var body: some Scene {
         WindowGroup {
@@ -27,7 +17,7 @@ struct CAFAIApp: App {
                 .environmentObject(providers)
                 .environment(\.layoutDirection, .rightToLeft)
                 .environment(\.locale, Locale(identifier: "ar"))
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(appearance == 1 ? .light : appearance == 2 ? .dark : nil)
                 .tint(Theme.amber)
         }
     }

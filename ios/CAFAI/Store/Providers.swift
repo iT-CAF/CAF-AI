@@ -55,7 +55,7 @@ enum ProviderPresets {
             Provider(name: "NVIDIA (مجاني)", baseURL: "https://integrate.api.nvidia.com/v1", imageAPI: .nvidia,
                      imageBaseURL: "https://ai.api.nvidia.com/v1/genai",
                      models: ["moonshotai/kimi-k3.1-pro", "deepseek-ai/deepseek-v4.1-flash", "nvidia/nemotron-3.5-super-vl", "meta/llama-4-maverick-17b-128e-instruct"],
-                     imageModels: ["black-forest-labs/flux.1-schnell", "black-forest-labs/flux.1-dev"],
+                     imageModels: ["black-forest-labs/flux.1-schnell", "black-forest-labs/flux.1-dev", "black-forest-labs/flux-3-image-klein"],
                      icon: "cpu", keyURL: "https://build.nvidia.com"),
             Provider(name: "OpenAI", baseURL: "https://api.openai.com/v1", imageAPI: .openAI,
                      models: ["gpt-4o-mini", "gpt-4o", "gpt-4.1"], imageModels: ["gpt-image-1", "dall-e-3"],
@@ -96,6 +96,27 @@ final class ProviderStore: ObservableObject {
             providers = list
         }
         migrateLegacyKey()
+        repairImageSettings()
+    }
+
+    /// Fixes image settings saved by older builds (e.g. an NVIDIA provider with an OpenAI image model).
+    private func repairImageSettings() {
+        let flux = ["black-forest-labs/flux.1-schnell", "black-forest-labs/flux.1-dev", "black-forest-labs/flux-3-image-klein"]
+        var changed = false
+        var list = providers
+        for i in list.indices where list[i].imageAPI == .nvidia {
+            if list[i].imageBaseURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                list[i].imageBaseURL = "https://ai.api.nvidia.com/v1/genai"; changed = true
+            }
+            let valid = list[i].imageModels.filter { $0.contains("/") }
+            let merged = valid + flux.filter { !valid.contains($0) }
+            if merged != list[i].imageModels { list[i].imageModels = merged; changed = true }
+        }
+        if changed { providers = list }
+        if let ref = imageModel, ref.kind == .remote,
+           let p = provider(ref.providerID), !p.imageModels.contains(ref.model) {
+            imageModel = p.imageModels.first.map { ModelRef(kind: .remote, providerID: p.id, model: $0) }
+        }
     }
 
     /// Earlier builds stored a single key + base URL; turn it into a provider.

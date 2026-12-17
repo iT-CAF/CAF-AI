@@ -25,6 +25,20 @@ struct ChatTurn: Sendable {
     var images: [Data] = []   // JPEG data for vision models (ignored on-device)
 }
 
+enum StopReason: String, Codable, Sendable {
+    case eos = "اكتمل"
+    case maxTokens = "بلغ الحد الأقصى"
+    case contextFull = "امتلأ السياق"
+    case cancelled = "أُوقف"
+    case error = "خطأ"
+}
+
+struct GenerationResult: Sendable {
+    var tokens: Int
+    var promptTokens: Int
+    var stop: StopReason
+}
+
 struct GenerationOptions: Sendable {
     var temperature: Float = 0.7
     var maxTokens: Int = 1024
@@ -187,7 +201,8 @@ actor LlamaEngine {
     // MARK: - Generation
 
     /// Streams the assistant reply. `onText` gets UTF-8–complete chunks.
-    func generate(turns: [ChatTurn], options: GenerationOptions, onText: @Sendable (String) -> Void) throws {
+    @discardableResult
+    func generate(turns: [ChatTurn], options: GenerationOptions, onText: @Sendable (String) -> Void) throws -> GenerationResult {
         guard let context, let vocab else { throw LlamaError.contextFailed }
         cancelled = false
 
@@ -211,7 +226,7 @@ actor LlamaEngine {
         let batchSize = 512
         var index = common
         while index < prompt.count {
-            if cancelled { return }
+            if cancelled { return GenerationResult(tokens: 0, promptTokens: prompt.count, stop: .cancelled) }
             let end = min(index + batchSize, prompt.count)
             var chunk = Array(prompt[index..<end])
             let rc = chunk.withUnsafeMutableBufferPointer { ptr in
@@ -243,22 +258,24 @@ actor LlamaEngine {
 
         var pending: [UInt8] = []
         var produced = 0
+        var stop = StopReason.maxTokens
         while produced < options.maxTokens {
-            if cancelled { break }
-            if cachedTokens.count >= Int(contextSize) - 1 { break }
+            if cancelled { stop = .cancelled; break }
+            if cachedTokens.count >= Int(contextSize) - 1 { stop = .contextFull; break }
 
             var token = llama_sampler_sample(sampler, context, -1)
-            if llama_vocab_is_eog(vocab, token) { break }
+            if llama_vocab_is_eog(vocab, token) { stop = .eos; break }
 
             pending.append(contentsOf: piece(token))
             if let text = Self.takeValidUTF8(&pending), !text.isEmpty { onText(text) }
 
             let rc = llama_decode(context, llama_batch_get_one(&token, 1))
-            if rc != 0 { break }
+            if rc != 0 { stop = .error; break }
             cachedTokens.append(token)
             produced += 1
         }
         if !pending.isEmpty { onText(String(decoding: pending, as: UTF8.self)) }
+        return GenerationResult(tokens: produced, promptTokens: prompt.count, stop: stop)
     }
 
     /// Returns the longest valid UTF-8 prefix and keeps an incomplete trailing sequence (Arabic letters are 2 bytes).

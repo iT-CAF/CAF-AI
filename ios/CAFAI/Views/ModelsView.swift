@@ -68,8 +68,6 @@ struct ModelsView: View {
                     Section { Text(err).foregroundStyle(Theme.copper).font(.footnote) }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.graphite)
             .navigationTitle("النماذج")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -115,6 +113,10 @@ private struct CatalogRow: View {
             HStack(spacing: 10) {
                 Text("العربية: " + String(repeating: "★", count: model.arabic) + String(repeating: "☆", count: 5 - model.arabic))
                 Text("الذاكرة ≈ \(String(format: "%.1f", model.ramGB)) GB")
+                Spacer()
+                let fit = HardwareFit.check(ramGB: model.ramGB)
+                Label(fit.title, systemImage: fit.icon)
+                    .foregroundStyle(fit.color)
             }
             .font(.caption2)
             .foregroundStyle(Theme.verdigris)
@@ -124,5 +126,43 @@ private struct CatalogRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+
+/// LM Studio-style "will it run on my device" estimate.
+enum HardwareFit {
+    case great, ok, tight
+
+    static var deviceRAM: Double { Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824 }
+
+    static func check(ramGB: Double) -> HardwareFit {
+        // iOS lets an app use roughly half of physical memory.
+        let budget = deviceRAM * 0.5
+        if ramGB <= budget * 0.6 { return .great }
+        if ramGB <= budget { return .ok }
+        return .tight
+    }
+
+    var title: String {
+        switch self {
+        case .great: return "مناسب لجهازك"
+        case .ok: return "يعمل بحدود"
+        case .tight: return "ثقيل على جهازك"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .great: return "checkmark.circle.fill"
+        case .ok: return "exclamationmark.circle.fill"
+        case .tight: return "xmark.circle.fill"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .great: return Theme.verdigris
+        case .ok: return Theme.amber
+        case .tight: return Theme.copper
+        }
     }
 }
