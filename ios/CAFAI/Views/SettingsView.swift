@@ -6,9 +6,70 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
 
+    private var modeHelp: String {
+        switch settings.mode {
+        case .auto: return "يستخدم الأونلاين إذا كان فيه إنترنت ومفتاح API، وإلا يشتغل على الجهاز بدون إنترنت."
+        case .online: return "كل الطلبات تروح للخدمة الأونلاين (أسرع وأذكى، ويحتاج إنترنت)."
+        case .offline: return "كل شيء على الجهاز بدون إنترنت، ومحادثاتك ما تطلع من جوالك."
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("طريقة العمل", selection: Binding(get: { settings.mode }, set: { settings.mode = $0 })) {
+                        ForEach(ConnectionMode.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(modeHelp).font(.caption).foregroundStyle(Theme.fog)
+                } header: {
+                    Text("أونلاين / أوفلاين")
+                }
+
+                Section {
+                    LabeledContent("عنوان الخدمة") {
+                        TextField("https://api.openai.com/v1", text: $settings.apiBase)
+                            .multilineTextAlignment(.trailing)
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
+                    LabeledContent("مفتاح API") {
+                        SecureField("sk-…", text: $settings.apiKey)
+                            .multilineTextAlignment(.trailing)
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
+                    LabeledContent("نموذج المحادثة") {
+                        TextField("gpt-4o-mini", text: $settings.onlineModel)
+                            .multilineTextAlignment(.trailing)
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
+                    LabeledContent("نموذج الصور") {
+                        TextField("gpt-image-1", text: $settings.imageModel)
+                            .multilineTextAlignment(.trailing)
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
+                    Menu("خدمات جاهزة") {
+                        Button("OpenAI") { settings.apiBase = "https://api.openai.com/v1"; settings.onlineModel = "gpt-4o-mini"; settings.imageModel = "gpt-image-1" }
+                        Button("OpenRouter") { settings.apiBase = "https://openrouter.ai/api/v1"; settings.onlineModel = "openai/gpt-4o-mini" }
+                        Button("Groq") { settings.apiBase = "https://api.groq.com/openai/v1"; settings.onlineModel = "llama-3.3-70b-versatile" }
+                        Button("كآف AI على الكمبيوتر") { settings.apiBase = "http://192.168.1.5:3737/v1"; settings.onlineModel = "auto"; settings.imageModel = "auto" }
+                    }
+                } header: {
+                    Text("الأونلاين")
+                } footer: {
+                    Text("أي خدمة متوافقة مع OpenAI. المفتاح يُحفظ في سلسلة مفاتيح الجهاز. لكآف AI على الكمبيوتر: فعّل «الواجهة البرمجية المحلية» وضع عنوان الكمبيوتر على شبكتك.")
+                }
+
+                Section {
+                    Label(OfflineImage.isSupported ? "مدعوم على هذا النظام (يحتاج Apple Intelligence)" : "يحتاج iOS 18.4 أو أحدث",
+                          systemImage: OfflineImage.isSupported ? "checkmark.seal" : "xmark.seal")
+                        .foregroundStyle(OfflineImage.isSupported ? Theme.verdigris : Theme.copper)
+                } header: {
+                    Text("توليد الصور بدون إنترنت")
+                } footer: {
+                    Text("اضغط زر الصورة بجانب خانة الكتابة، أو ابدأ رسالتك بـ «ارسم». أونلاين يستخدم نموذج الصور أعلاه، وأوفلاين يستخدم Image Playground من أبل.")
+                }
+
                 Section("شخصية المساعد") {
                     TextEditor(text: $settings.systemPrompt)
                         .frame(minHeight: 120)

@@ -40,14 +40,24 @@ struct MessageBubble: View {
                 } else if parts.answer.isEmpty && isStreaming {
                     TypingDots()
                 }
+                if let file = message.imageFile,
+                   let ui = UIImage(contentsOfFile: ChatStore.imagesDir.appendingPathComponent(file).path) {
+                    GeneratedImageView(image: ui)
+                }
                 if !parts.answer.isEmpty {
                     MarkdownText(text: parts.answer)
                 }
-                if !isStreaming && !parts.answer.isEmpty {
+                if !isStreaming && (!parts.answer.isEmpty || message.imageFile != nil) {
                     HStack(spacing: 16) {
-                        Button { UIPasteboard.general.string = parts.answer } label: { Image(systemName: "doc.on.doc") }
+                        if !parts.answer.isEmpty {
+                            Button { UIPasteboard.general.string = parts.answer } label: { Image(systemName: "doc.on.doc") }
+                        }
                         if let onRegenerate {
                             Button(action: onRegenerate) { Image(systemName: "arrow.clockwise") }
+                        }
+                        if let source = message.source {
+                            Label(source, systemImage: source == "أونلاين" ? "wifi" : "iphone")
+                                .font(.caption2)
                         }
                     }
                     .font(.footnote)
@@ -171,5 +181,35 @@ struct TypingDots: View {
         }
         .onReceive(timer) { _ in phase = (phase + 1) % 3 }
         .padding(.vertical, 6)
+    }
+}
+
+/// A generated picture with save/share actions.
+struct GeneratedImageView: View {
+    let image: UIImage
+    @State private var saved = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 320)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line))
+            HStack(spacing: 16) {
+                Button {
+                    UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                    saved = true
+                } label: {
+                    Label(saved ? "حُفظت" : "حفظ في الصور", systemImage: saved ? "checkmark" : "square.and.arrow.down")
+                }
+                ShareLink(item: Image(uiImage: image), preview: SharePreview("صورة من كآف AI", image: Image(uiImage: image))) {
+                    Label("مشاركة", systemImage: "square.and.arrow.up")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.amber)
+        }
     }
 }

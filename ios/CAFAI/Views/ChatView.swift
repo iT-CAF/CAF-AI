@@ -3,7 +3,10 @@ import SwiftUI
 struct ChatView: View {
     @EnvironmentObject var store: ChatStore
     @EnvironmentObject var models: ModelManager
+    @EnvironmentObject var settings: AppSettings
+    @ObservedObject private var network = NetworkMonitor.shared
     @State private var input = ""
+    @State private var imageMode = false
     @State private var showModels = false
     @State private var showSettings = false
     @State private var showHistory = false
@@ -35,9 +38,13 @@ struct ChatView: View {
                             Image("Logo").resizable().frame(width: 22, height: 22).clipShape(RoundedRectangle(cornerRadius: 5))
                             VStack(spacing: 0) {
                                 Text("كآف AI").font(.headline).foregroundStyle(Theme.bone)
-                                Text(models.activeModel?.name ?? "اختر نموذجًا")
-                                    .font(.caption2)
-                                    .foregroundStyle(models.activeModel == nil ? Theme.copper : Theme.fog)
+                                HStack(spacing: 4) {
+                                    Circle().fill(isOnlineNow ? Theme.verdigris : Theme.amber).frame(width: 6, height: 6)
+                                    Text(subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(subtitleIsWarning ? Theme.copper : Theme.fog)
+                                        .lineLimit(1)
+                                }
                             }
                             Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Theme.fog)
                         }
@@ -52,7 +59,7 @@ struct ChatView: View {
             .sheet(isPresented: $showModels) { ModelsView() }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $showHistory) { HistoryView() }
-            .onAppear { if models.installed.isEmpty { showModels = true } }
+            .onAppear { if models.installed.isEmpty && !settings.hasOnline { showModels = true } }
         }
     }
 
@@ -85,7 +92,17 @@ struct ChatView: View {
 
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("اكتب رسالتك…", text: $input, axis: .vertical)
+            Button { imageMode.toggle() } label: {
+                Image(systemName: imageMode ? "photo.fill" : "photo")
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 42, height: 42)
+                    .background(imageMode ? Theme.verdigris.opacity(0.25) : Theme.slate)
+                    .foregroundStyle(imageMode ? Theme.verdigris : Theme.fog)
+                    .clipShape(Circle())
+            }
+            .accessibilityLabel("وضع توليد الصور")
+
+            TextField(imageMode ? "صف الصورة اللي تبغاها…" : "اكتب رسالتك…", text: $input, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($focused)
                 .padding(.horizontal, 14)
@@ -124,16 +141,31 @@ struct ChatView: View {
 
     private var canSend: Bool { !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    private var isOnlineNow: Bool { store.useOnline(hasLocalModel: models.activeModel != nil) && network.isOnline }
+
+    private var subtitle: String {
+        let mode = settings.mode.title
+        if store.useOnline(hasLocalModel: models.activeModel != nil) {
+            return "\(mode) · أونلاين · \(settings.onlineModel)"
+        }
+        return "\(mode) · أوفلاين · \(models.activeModel?.name ?? "بدون نموذج")"
+    }
+
+    private var subtitleIsWarning: Bool {
+        store.useOnline(hasLocalModel: models.activeModel != nil) ? !settings.hasOnline : models.activeModel == nil
+    }
+
     private func send() {
-        guard let model = models.activeModel else { showModels = true; return }
+        let model = models.activeModel
         let text = input
         input = ""
-        store.send(text, model: model, modelPath: models.path(for: model))
+        store.send(text, model: model, modelPath: model.map { models.path(for: $0) }, imageMode: imageMode)
+        imageMode = false
     }
 
     private func regenerate() {
-        guard let model = models.activeModel else { showModels = true; return }
-        store.regenerate(model: model, modelPath: models.path(for: model))
+        let model = models.activeModel
+        store.regenerate(model: model, modelPath: model.map { models.path(for: $0) })
     }
 }
 
@@ -143,7 +175,7 @@ private struct EmptyState: View {
         "اكتب لي تغريدة عن القهوة العربية",
         "اشرح لي الذكاء الاصطناعي ببساطة",
         "لخّص لي فوائد المشي اليومي",
-        "اكتب دالة بايثون ترتّب قائمة أرقام",
+        "ارسم فنجان قهوة عربية بجانب دلّة، بأسلوب فني",
     ]
 
     var body: some View {
@@ -152,7 +184,7 @@ private struct EmptyState: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.top, 50)
             Text("كآف AI").font(.title.bold()).foregroundStyle(Theme.bone)
-            Text("مساعدك الذكي على جوالك — يعمل بدون إنترنت، ومحادثاتك لا تغادر جهازك.")
+            Text("مساعدك الذكي على جوالك — أونلاين أو بدون إنترنت، ويولّد الصور.")
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Theme.fog)
